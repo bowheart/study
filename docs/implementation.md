@@ -73,7 +73,10 @@ style (variables and themes applied, instances expanded) plus computed rects and
   counter-clockwise (90° = left→right); `center`/`size` are normalized to the node box.
   Shadow blur → sigma = blur/2 and default stroke alignment `inner` are educated guesses.
 - Text: SkParagraph with `height_override` + half-leading for `lineHeight`. Paragraphs and
-  measurements are cached; caches are invalidated when a font arrives.
+  measurements are cached; caches are invalidated when a font arrives. Text nodes have no box
+  shape, so their strokes are drawn with the fill: along the glyph outlines
+  (`TextEngine::outline`, from the same layout, overlaps merged, cached), through the same
+  alignment code as paths. Color emoji have no outline. Shadows come from the fill glyphs.
 - Fonts: Google Fonts css2 API *without* a browser user agent returns static TTFs; downloaded in
   the background into `~/.study/fonts`. An empty cache file means "known missing"; network errors
   are not cached. Layout reruns when fonts arrive.
@@ -98,13 +101,18 @@ style (variables and themes applied, instances expanded) plus computed rects and
   LRU-capped at 384 MB, keyed by the scene's `stamp` (changes on relayout).
   Reference numbers: a generated 920K-node file loads in ~3 s; frames are 0.3–3 ms once thumbnails are warm.
 - `Renderer::reveal` (root → node index → progress) and `tips` drive the pen draw-in animation;
-  revealing roots skip thumbnails.
+  revealing roots skip thumbnails. `reveal` stays on the renderer between window frames, so
+  screenshots and exports must draw with `Renderer::draw_still`, which sets it aside: otherwise
+  paths the pen hasn't reached are missing. `overlay::draw_in_schedule` (window and web) keeps
+  any path from waiting more than a few seconds, however many arrive.
 
 ## The app (`crates/study`)
 
 - `engine.rs`: one open document — doc, vars, compiled scenes, renderer, undo/redo stacks, selection,
   persistent JS context, failed snippets by `editId`. Shared by GUI windows and headless MCP.
-  `refresh()` recompiles dirty roots (and roots instancing an edited component).
+  `refresh()` recompiles dirty roots (and roots instancing an edited component). `disk_mtime`
+  is the file version the document came from; `save` refuses to overwrite any other, so a stale
+  copy (an external write since the last read, or one that didn't parse yet) can't clobber it.
 - `api.rs` + `prelude.js`: `execute` runs the snippet in QuickJS (rquickjs) wrapped in an IIFE,
   **sloppy mode** so `x = Insert(...)` creates globals that persist across calls (Pen relies on
   this). One transaction per call: on error everything rolls back, globals created by the snippet

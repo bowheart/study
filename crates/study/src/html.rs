@@ -372,6 +372,16 @@ impl Gen<'_> {
                     }
                     None => push("color", "transparent".into()),
                 }
+                if let (true, Some(st)) = (is_text, &n.stroke) {
+                    // CSS only centers text strokes: an outer one is twice as wide, under the fill.
+                    // (Inner strokes come out centered.)
+                    let outer = st.align == StrokeAlign::Outer;
+                    let c = color(st.paints.first().map(|p| p.average()).unwrap_or(Rgba::BLACK));
+                    push("-webkit-text-stroke", format!("{} {c}", px(st.max_width() * if outer { 2.0 } else { 1.0 })));
+                    if outer {
+                        push("paint-order", "stroke fill".into());
+                    }
+                }
                 if t.growth == TextGrowth::FixedWidthHeight && s.valign != VAlign::Top {
                     push("display", "flex".into());
                     push("flex-direction", "column".into());

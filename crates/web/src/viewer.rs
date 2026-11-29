@@ -17,7 +17,7 @@ use pen::scene::{compile_root_with, graft, Kind, Rect, RootScene, NONE};
 use pen::vars::Vars;
 use pen::{Document, NodeId};
 use render::controls::{Control, Crumb, Show};
-use render::overlay::{draw_nib, draw_scan, draw_working, Label};
+use render::overlay::{draw_in_schedule, draw_nib, draw_scan, draw_working, Label};
 use render::{Renderer, View};
 use serde_json::{json, Map, Value};
 use skia_safe::gpu::{self, gl::FramebufferInfo, DirectContext};
@@ -645,24 +645,18 @@ impl Viewer {
     /// Paths an agent created: the pen draws them in, one after another.
     fn draw_in(&mut self, keys: Vec<String>) {
         let screen = Rect::new(0.0, 0.0, self.size.0, self.size.1);
-        let items: Vec<(String, f32)> = keys
+        let (keys, sizes): (Vec<String>, Vec<f32>) = keys
             .into_iter()
             .filter_map(|k| {
                 let r = self.screen_box(Side::After, &k)?;
                 let px = r.w + r.h;
-                (r.intersects(&screen) && px > 2.0).then(|| (k, (0.3 + px / 900.0).clamp(0.3, 1.1)))
+                (r.intersects(&screen) && px > 2.0).then_some((k, px))
             })
-            .collect();
-        let total: f32 = items.iter().map(|(_, d)| d * 0.7).sum();
-        let squeeze = if total > 5.0 { 5.0 / total } else { 1.0 };
-        let mut at = Instant::now() + Duration::from_millis(80);
-        if let Some(last) = self.anims.iter().map(|(_, s, d)| *s + Duration::from_secs_f32(*d)).max() {
-            at = at.max(last);
-        }
-        for (k, d) in items {
-            let dur = (d * squeeze).max(0.08);
-            self.anims.push((k, at, dur));
-            at += Duration::from_secs_f32(dur * 0.7);
+            .unzip();
+        let now = Instant::now();
+        let queued = self.anims.iter().map(|(_, s, d)| (*s + Duration::from_secs_f32(*d)).saturating_duration_since(now)).max().unwrap_or_default();
+        for (k, (start, dur)) in keys.into_iter().zip(draw_in_schedule(&sizes, queued.as_secs_f32())) {
+            self.anims.push((k, now + Duration::from_secs_f32(start), dur));
         }
     }
 

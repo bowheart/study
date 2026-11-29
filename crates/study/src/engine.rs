@@ -104,7 +104,11 @@ impl Engine {
         pen::access::check_read(path).map_err(|e| anyhow::anyhow!(e))?;
         let path = pen::access::resolve(path).unwrap_or_else(|_| path.to_path_buf());
         if path.exists() {
-            return Ok(Engine::new(Document::load(&path)?));
+            // Taken before reading, so a write that lands while we parse still counts as a change.
+            let read_at = mtime(&path);
+            let mut e = Engine::new(Document::load(&path)?);
+            e.disk_mtime = read_at;
+            return Ok(e);
         }
         let mut d = Document::default();
         d.path = Some(path.clone());
@@ -236,12 +240,18 @@ impl Engine {
         Some(s.transform(i))
     }
 
+    /// Writes the document to its file, unless something else has changed the file since we read
+    /// or wrote it: our copy is stale then, and writing it would lose what's in the newer one.
     pub fn save(&mut self) -> Result<()> {
-        if self.doc.path.is_none() {
-            return Ok(());
-        }
+        let Some(path) = self.path() else { return Ok(()) };
         if let Some(why) = &self.read_only {
             return Err(anyhow::anyhow!("{why}"));
+        }
+        if mtime(path).is_some_and(|t| Some(t) != self.disk_mtime) {
+            return Err(anyhow::anyhow!(
+                "{} changed on disk since study last read it, so it was not overwritten. These changes are not saved: study reloads the file first, then make them again.",
+                path.display()
+            ));
         }
         let text = self.doc.save()?;
         self.saved = Some(Saved::of(&text));
@@ -276,9 +286,10 @@ impl Engine {
             self.refresh();
             return true;
         }
-        self.disk_mtime = now;
         match Document::load(&path) {
             Ok(doc) => {
+                // Only a version that loaded counts as read: a half-written file is tried again.
+                self.disk_mtime = now;
                 self.doc = doc;
                 self.imports = Imports::load(&self.doc);
                 self.vars = vars_for(&self.doc, &self.imports);
@@ -383,6 +394,37 @@ mod tests {
     fn write(path: &Path, text: &str, at: SystemTime) {
         std::fs::write(path, text).unwrap();
         std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    #[test]
+    fn never_overwrites_a_newer_file_with_a_stale_document() {
+        let dir = std::env::temp_dir().join(format!("study-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("doc.pen");
+        let t0 = SystemTime::now() - Duration::from_secs(60);
+        let with = |id: &str| format!(r#"{{"version":"2.6","children":[{{"type":"frame","id":"{id}"}}]}}"#);
+        let on_disk = || std::fs::read_to_string(&file).unwrap();
+        write(&file, &with("first"), t0);
+        let mut e = Engine::open(&file).unwrap();
+        e.save().unwrap();
+        e.save().unwrap();
+
+        // Someone else writes a newer version: neither saving nor undo may clobber it.
+        write(&file, &with("theirs"), t0 + Duration::from_secs(10));
+        assert!(e.save().unwrap_err().to_string().contains("changed on disk"));
+        e.undo.push(Vec::new());
+        e.undo();
+        assert_eq!(on_disk(), with("theirs"));
+
+        // A half-written file doesn't count as read: it's tried again, even at the same timestamp.
+        write(&file, r#"{"version":"2.6","chil"#, t0 + Duration::from_secs(20));
+        assert!(!e.reload_if_changed());
+        assert!(e.save().is_err());
+        write(&file, &with("finished"), t0 + Duration::from_secs(20));
+        assert!(e.reload_if_changed());
+        assert!(e.doc.find("finished").is_some());
+        e.save().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

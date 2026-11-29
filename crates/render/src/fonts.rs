@@ -168,6 +168,13 @@ impl Fonts {
         Some(tf)
     }
 
+    /// Registers font bytes as `family`'s regular cut, so tests render without downloading.
+    #[cfg(test)]
+    pub(crate) fn preload(&mut self, family: &str, bytes: &[u8]) {
+        self.state.insert((family.to_string(), 400, false), State::Loaded);
+        self.add_typeface(family, bytes).expect("a readable font");
+    }
+
     /// Registers finished downloads. Returns true if any new font arrived.
     pub fn poll(&mut self) -> bool {
         let mut changed = false;

@@ -61,9 +61,7 @@ fn pdf(engine: &mut Engine, ids: &[String], file: &Path) -> Result<()> {
                 canvas.translate((-region.x, -region.y));
                 let view = render::View { scale: 1.0, viewport: region, lod: false };
                 let scenes: Vec<&pen::scene::RootScene> = engine.doc.roots.iter().filter_map(|r| engine.scenes.get(r)).collect();
-                for s in scenes {
-                    engine.renderer.draw_scene(canvas, s, &view);
-                }
+                engine.renderer.draw_still(canvas, &scenes, &view);
             }
             doc = page.end_page();
         }

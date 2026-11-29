@@ -206,6 +206,17 @@ impl Renderer {
         self.node(canvas, scene, 0, view);
     }
 
+    /// Draws scenes as the document has them, for screenshots and exports. The live view's draw-in
+    /// state (`reveal`) is set aside: it hides the nodes the pen hasn't reached yet, and its scene
+    /// indices go stale once the document is recompiled.
+    pub fn draw_still(&mut self, canvas: &Canvas, scenes: &[&RootScene], view: &View) {
+        let reveal = std::mem::take(&mut self.reveal);
+        for s in scenes {
+            self.draw_scene(canvas, s, view);
+        }
+        self.reveal = reveal;
+    }
+
     /// Draws a root from its cached raster, building it if time allows. False = draw normally.
     fn draw_thumb(&mut self, canvas: &Canvas, scene: &RootScene, view: &View) -> bool {
         let Some(root) = scene.doc_root else { return false };
@@ -355,6 +366,7 @@ impl Renderer {
         }
 
         match &n.kind {
+            // Text has no box shape: it paints its own fill and stroke along its glyphs.
             Kind::Text(t) => self.text_content(canvas, n, t, view),
             Kind::Icon { library, name, weight } => self.icon(canvas, n, library, name, *weight),
             Kind::Note(kind, t) => self.note(canvas, n, *kind, t),
@@ -387,9 +399,7 @@ impl Renderer {
         }
 
         if let (Some(stroke), Some(shape)) = (&n.stroke, &shape) {
-            if !matches!(n.kind, Kind::Text(_)) {
-                self.stroke(canvas, n, stroke, shape);
-            }
+            self.stroke(canvas, n, stroke, shape);
         }
 
         if layered {
@@ -765,11 +775,12 @@ impl Renderer {
     // ------------------------------------------------------------------ content
 
     fn text_content(&mut self, canvas: &Canvas, n: &SNode, t: &TextData, view: &View) {
-        let Some(fill) = n.fills.first() else { return };
+        let fill = n.fills.first();
+        let Some(color) = fill.or_else(|| n.stroke.as_ref()?.paints.first()) else { return };
         let (w, h) = (n.rect.w, n.rect.h);
         let greek_px = if self.fine { THUMB_GREEK_PX } else { LOD_GREEK_PX };
         if view.lod && t.style.size * view.scale < greek_px {
-            let mut p = SkPaint::new(c4(fill.average().with_alpha(0.35)), None);
+            let mut p = SkPaint::new(c4(color.average().with_alpha(0.35)), None);
             p.set_anti_alias(false);
             let lh = t.style.size * t.style.line_height.unwrap_or(1.2);
             let lines = (h / lh).round().max(1.0) as usize;
@@ -779,8 +790,15 @@ impl Renderer {
             }
             return;
         }
-        let Some(paint) = self.sk_paint(fill, w, h) else { return };
-        let cacheable = matches!(fill, Paint::Solid { .. });
+        let paint = match fill {
+            Some(f) => match self.sk_paint(f, w, h) {
+                Some(p) => p,
+                None => return,
+            },
+            // Outline-only text: the paragraph still casts the shadows.
+            None => SkPaint::new(Color4f::new(0.0, 0.0, 0.0, 0.0), None),
+        };
+        let cacheable = matches!(fill, None | Some(Paint::Solid { .. }));
         let shadows: Vec<TextShadow> = n
             .effects
             .iter()
@@ -804,6 +822,11 @@ impl Renderer {
             0.0
         };
         para.paint(canvas, (0.0, dy));
+        if let Some(stroke) = &n.stroke {
+            // Moved rather than the canvas, so gradients stay mapped to the node's box.
+            let outline = self.text.outline(t, width).make_transform(&Matrix::translate((0.0, dy)));
+            self.stroke(canvas, n, stroke, &Shape::Path(outline));
+        }
     }
 
     fn icon(&mut self, canvas: &Canvas, n: &SNode, library: &str, name: &str, weight: Option<f32>) {
@@ -1113,3 +1136,6 @@ fn mesh(canvas: &Canvas, columns: u32, rows: u32, colors: &[Rgba], points: &[Mes
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
