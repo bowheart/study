@@ -68,6 +68,16 @@ fn count(px: &[[u8; 4]], f: impl Fn(&[u8; 4]) -> bool) -> usize {
     px.iter().filter(|p| f(p)).count()
 }
 
+/// White pixels whose eight neighbors are white too: well inside a glyph on any platform. Glyph
+/// rasterizers differ from the outlines by a fraction of a pixel (FreeType and CoreText more than
+/// Windows does), so pixels on a glyph's edge may fall outside its outline.
+fn interior(px: &[[u8; 4]]) -> Vec<usize> {
+    let w = SIZE as usize;
+    (w + 1..px.len() - w - 1)
+        .filter(|&i| [i - w, i, i + w].iter().all(|&mid| px[mid - 1..=mid + 1].iter().all(|p| *p == [255; 4])))
+        .collect()
+}
+
 /// Left, top, right, bottom of everything painted.
 fn ink_bounds(px: &[[u8; 4]]) -> [i32; 4] {
     px.iter().enumerate().filter(|(_, p)| p[3] > 128).fold([SIZE, SIZE, 0, 0], |[l, t, r, b], (i, _)| {
@@ -79,21 +89,23 @@ fn ink_bounds(px: &[[u8; 4]]) -> [i32; 4] {
 #[test]
 fn text_strokes_follow_the_glyphs() {
     let plain = text(json!({"fill": "#ffffff"}));
-    // Pixels wholly inside a glyph.
-    let solid: Vec<usize> = (0..plain.len()).filter(|&i| plain[i] == [255; 4]).collect();
-    assert!(solid.len() > 1000);
+    let solid = interior(&plain);
+    assert!(solid.len() > 500, "{}", solid.len());
     let stroked = |align: &str| text(json!({"fill": "#ffffff", "stroke": "#000000", "strokeWidth": 4, "strokeAlignment": align}));
     let (inner, center, outer) = (stroked("inner"), stroked("center"), stroked("outer"));
     let still_white = |px: &[[u8; 4]]| solid.iter().filter(|&&i| white(&px[i])).count() as f32 / solid.len() as f32;
 
+    // Whether `px` reaches `grown` further than the plain text on each side, to within a pixel.
+    let reaches = |px: &[[u8; 4]], grown: [i32; 4]| {
+        let (got, base) = (ink_bounds(px), ink_bounds(&plain));
+        assert!((0..4).all(|side| (got[side] - base[side] - grown[side]).abs() <= 1), "{got:?} vs {base:?} + {grown:?}");
+    };
+
     // Outer: the fill stays whole, ringed by ink reaching 4 px further out on every side.
-    // (Glyph rasterizing snaps baselines to whole pixels, so a few edge pixels differ.)
     assert!(still_white(&outer) > 0.97 && count(&outer, black) > 1000, "{}", still_white(&outer));
-    for (side, grown) in [-4, -4, 4, 4].into_iter().enumerate() {
-        assert!((ink_bounds(&outer)[side] - ink_bounds(&plain)[side] - grown).abs() <= 1, "{:?} vs {:?}", ink_bounds(&outer), ink_bounds(&plain));
-    }
+    reaches(&outer, [-4, -4, 4, 4]);
     // Inner: the glyphs keep their size and the ink eats into the fill.
-    assert_eq!(ink_bounds(&inner), ink_bounds(&plain));
+    reaches(&inner, [0; 4]);
     assert!(still_white(&inner) < 0.5 && count(&inner, black) > 1000, "{}", still_white(&inner));
     // Center takes half from each side.
     assert!(still_white(&inner) < still_white(&center) && still_white(&center) < still_white(&outer));
