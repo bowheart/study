@@ -46,7 +46,9 @@ type Fills = Fill | Fill[];   // arrays paint bottom to top
 interface Stroke {
   stroke?: Fills;
   strokeWidth?: Num | { top?: Num; right?: Num; bottom?: Num; left?: Num };
-  strokeAlignment?: "inner" | "center" | "outer";   // strokes never affect layout
+  /** Strokes never affect layout. Default "inner"; "center" on paths and text, where the stroke
+   *  follows the outline (on text, "outer" outlines letters without thinning them). */
+  strokeAlignment?: "inner" | "center" | "outer";
   strokeLinecap?: "butt" | "round" | "square";
   strokeLinejoin?: "miter" | "bevel" | "round";
 }
@@ -124,7 +126,7 @@ interface TextStyle {
 interface Text extends Base, Stroke, TextStyle {
   type: "text";
   content?: string | Var;
-  fill?: Fills;               // text is invisible without a fill
+  fill?: Fills;               // text is invisible without a fill or a stroke
   effect?: Effect | Effect[];
   /** "auto" (default): one line, size from the content; width/height ignored.
    *  "fixed-width": wraps at `width`; height from the content.

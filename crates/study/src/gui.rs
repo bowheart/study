@@ -17,7 +17,7 @@ use raw_window_handle::HasWindowHandle;
 #[cfg(windows)]
 use raw_window_handle::RawWindowHandle;
 use render::controls::{Control, Crumb, Show};
-use render::overlay::{draw_nib, draw_scan, draw_working};
+use render::overlay::{draw_in_schedule, draw_nib, draw_scan, draw_working};
 use render::View;
 use serde_json::{json, Value};
 use skia_safe::gpu::gl::FramebufferInfo;
@@ -807,29 +807,22 @@ impl App {
         let Some(e) = &self.engine else { return };
         let view = self.viewport();
         let zoom = self.cam.zoom;
-        let mut items: Vec<(String, f32)> = keys
+        let (keys, sizes): (Vec<String>, Vec<f32>) = keys
             .into_iter()
             .filter_map(|k| {
                 let r = e.abs_rect(&k)?;
                 let px = (r.w + r.h) * zoom;
                 // Off-screen or sub-pixel paths just appear.
-                (r.intersects(&view) && px > 2.0).then(|| (k, (0.3 + px / 900.0).clamp(0.3, 1.1)))
+                (r.intersects(&view) && px > 2.0).then_some((k, px))
             })
-            .collect();
-        if items.is_empty() {
+            .unzip();
+        if keys.is_empty() {
             return;
         }
-        // Keep a whole drawing to a few seconds.
-        let total: f32 = items.iter().map(|(_, d)| d * 0.7).sum();
-        let squeeze = if total > 5.0 { 5.0 / total } else { 1.0 };
-        let mut at = Instant::now() + Duration::from_millis(80);
-        if let Some(last) = self.anims.iter().map(|a| a.start + Duration::from_secs_f32(a.dur)).max() {
-            at = at.max(last);
-        }
-        for (k, d) in items.drain(..) {
-            let dur = (d * squeeze).max(0.08);
-            self.anims.push(Anim { key: k, start: at, dur });
-            at += Duration::from_secs_f32(dur * 0.7);
+        let now = Instant::now();
+        let queued = self.anims.iter().map(|a| (a.start + Duration::from_secs_f32(a.dur)).saturating_duration_since(now)).max().unwrap_or_default();
+        for (key, (start, dur)) in keys.into_iter().zip(draw_in_schedule(&sizes, queued.as_secs_f32())) {
+            self.anims.push(Anim { key, start: now + Duration::from_secs_f32(start), dur });
         }
         self.redraw();
     }

@@ -9,7 +9,7 @@ use skia_safe::textlayout::{
     TextStyle as SkTextStyle,
 };
 use skia_safe::textlayout::Paragraph;
-use skia_safe::{Color, FontStyle, Paint};
+use skia_safe::{Color, FontStyle, Paint, Path, PathBuilder};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 
@@ -17,6 +17,8 @@ pub struct TextEngine {
     pub fonts: Fonts,
     measured: HashMap<u64, [f32; 2]>,
     paragraphs: HashMap<u64, (Paragraph, u64)>,
+    /// Glyph outlines of stroked texts, by layout (no paint in the key).
+    outlines: HashMap<u64, Path>,
     frame: u64,
 }
 
@@ -25,13 +27,14 @@ const NO_WRAP: f32 = 1.0e7;
 
 impl TextEngine {
     pub fn new() -> TextEngine {
-        TextEngine { fonts: Fonts::new(), measured: HashMap::new(), paragraphs: HashMap::new(), frame: 0 }
+        TextEngine { fonts: Fonts::new(), measured: HashMap::new(), paragraphs: HashMap::new(), outlines: HashMap::new(), frame: 0 }
     }
 
     /// Forget cached shaping results (after new fonts arrive).
     pub fn invalidate(&mut self) {
         self.measured.clear();
         self.paragraphs.clear();
+        self.outlines.clear();
     }
 
     /// Drops paragraphs that haven't been drawn for a while.
@@ -40,6 +43,9 @@ impl TextEngine {
         if self.paragraphs.len() > 8000 {
             let cutoff = self.frame.saturating_sub(30);
             self.paragraphs.retain(|_, (_, used)| *used >= cutoff);
+        }
+        if self.outlines.len() > 8000 {
+            self.outlines.clear();
         }
     }
 
@@ -107,17 +113,43 @@ impl TextEngine {
         let frame = self.frame;
         if !cacheable || shadows.len() > 0 || !self.paragraphs.contains_key(&key) {
             let mut p = self.build(t, Some(paint), shadows);
-            p.layout(width.unwrap_or(NO_WRAP));
-            if width.is_none() {
-                // Re-layout at the intrinsic width so alignment has a sensible box.
-                let w = p.max_intrinsic_width();
-                p.layout(w + 0.5);
-            }
+            lay_out(&mut p, width);
             self.paragraphs.insert(key, (p, frame));
         }
         let entry = self.paragraphs.get_mut(&key).unwrap();
         entry.1 = frame;
         &mut entry.0
+    }
+
+    /// The glyph outlines of a text laid out as `paragraph` draws it, in its coordinates, with
+    /// overlapping contours merged: what a text stroke follows. Underlines and glyphs that are
+    /// only bitmaps (color emoji) have no outline.
+    pub fn outline(&mut self, t: &TextData, width: Option<f32>) -> Path {
+        let k = key(t, width, None, 0);
+        if let Some(p) = self.outlines.get(&k) {
+            return p.clone();
+        }
+        let mut p = self.build(t, None, &[]);
+        lay_out(&mut p, width);
+        let mut glyphs = PathBuilder::new();
+        for line in 0..p.line_number() {
+            glyphs.add_path(&p.get_path_at(line).1, None);
+        }
+        let glyphs = glyphs.detach();
+        // Variable fonts build letters from overlapping parts, whose inner edges mustn't show.
+        let outline = skia_safe::simplify(&glyphs).unwrap_or(glyphs);
+        self.outlines.insert(k, outline.clone());
+        outline
+    }
+}
+
+/// Lays a paragraph out at the wrapping width, or on one line (`None`).
+fn lay_out(p: &mut Paragraph, width: Option<f32>) {
+    p.layout(width.unwrap_or(NO_WRAP));
+    if width.is_none() {
+        // Re-layout at the intrinsic width so alignment has a sensible box.
+        let w = p.max_intrinsic_width();
+        p.layout(w + 0.5);
     }
 }
 

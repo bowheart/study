@@ -174,8 +174,8 @@ pub fn check(v: &Value, parent_layout: Option<&str>, partial: bool) -> Report {
 
     if !partial {
         if ty == Some("text") {
-            if obj.get("fill").is_none() {
-                r.warnings.push(format!("{who}: text has no `fill` and will be invisible"));
+            if obj.get("fill").is_none() && obj.get("stroke").is_none() {
+                r.warnings.push(format!("{who}: text has no `fill` or `stroke` and will be invisible"));
             }
             let growth = obj.get("textGrowth").and_then(Value::as_str).unwrap_or("auto");
             if growth == "auto" && (obj.contains_key("width") || obj.contains_key("height")) {

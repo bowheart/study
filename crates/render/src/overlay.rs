@@ -49,6 +49,31 @@ pub fn ellipsize(font: &impl Label, s: &str, max: f32) -> String {
     format!("{out}…")
 }
 
+/// How long the pen takes to start every path of a batch, and the longest a batch waits for the
+/// ones before it.
+const DRAW_IN_SECS: f32 = 5.0;
+
+/// When the pen draws in a batch of new paths, one after another: each one's start (seconds from
+/// now) and duration, from its on-screen width plus height (px). `queued` is how long the
+/// animations already waiting have left. Paths are hidden until their turn, so large batches
+/// overlap instead of taking longer, and batches never queue up for more than a few seconds.
+pub fn draw_in_schedule(sizes: &[f32], queued: f32) -> Vec<(f32, f32)> {
+    let natural = |px: f32| (0.3 + px / 900.0).clamp(0.3, 1.1);
+    let total: f32 = sizes.iter().map(|&px| natural(px) * 0.7).sum();
+    let squeeze = if total > DRAW_IN_SECS { DRAW_IN_SECS / total } else { 1.0 };
+    let mut at = queued.clamp(0.08, DRAW_IN_SECS);
+    sizes
+        .iter()
+        .map(|&px| {
+            let d = natural(px) * squeeze;
+            let start = at;
+            at += d * 0.7;
+            // Long enough to see, even when many start within the same frame.
+            (start, d.max(0.08))
+        })
+        .collect()
+}
+
 /// The calligraphy pen that draws new paths in: study's logo nib, tip at (x, y).
 pub fn draw_nib(canvas: &Canvas, x: f32, y: f32) {
     const NIB: &str = "M50 88 C44 76 31 61 31 47 L31 31 C31 25 35 21 41 21 L59 21 C65 21 69 25 69 31 L69 47 C69 61 56 76 50 88 Z \
@@ -155,5 +180,21 @@ pub fn draw_working(canvas: &Canvas, r: skia_safe::Rect, radius: f32, strength: 
     dot.set_anti_alias(true);
     canvas.draw_circle((badge.left + 11.0, badge.center_y()), 3.5, &dot);
     font.draw(canvas, label, (badge.left + 20.0, badge.center_y() + 4.0), &Paint::new(Color4f::new(1.0, 1.0, 1.0, strength), None));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drawing_in_never_keeps_paths_hidden_for_long() {
+        // One after another: each starts before the previous one is done.
+        let few = draw_in_schedule(&[90.0, 90.0], 0.0);
+        assert!(few[1].0 > few[0].0 && few[1].0 < few[0].0 + few[0].1, "{few:?}");
+        // A big drawing, arriving while earlier ones still have minutes to go.
+        let many = draw_in_schedule(&[40.0; 4000], 600.0);
+        let end = many.iter().map(|(start, dur)| start + dur).fold(0.0, f32::max);
+        assert!(many.len() == 4000 && end < 2.0 * DRAW_IN_SECS + 0.1, "{end}");
+    }
 }
 

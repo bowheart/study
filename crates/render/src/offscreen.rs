@@ -17,9 +17,7 @@ pub fn render_region(r: &mut Renderer, scenes: &[&RootScene], region: Rect, scal
     canvas.scale((scale, scale));
     canvas.translate((-region.x, -region.y));
     let view = View { scale, viewport: region, lod: false };
-    for s in scenes {
-        r.draw_scene(canvas, s, &view);
-    }
+    r.draw_still(canvas, scenes, &view);
     Some(surface.image_snapshot())
 }
 
