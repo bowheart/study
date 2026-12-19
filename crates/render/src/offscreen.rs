@@ -2,7 +2,8 @@
 
 use crate::draw::{Renderer, View};
 use pen::scene::{Rect, RootScene};
-use skia_safe::{surfaces, Color, EncodedImageFormat, Image};
+use skia_safe::image::CachingHint;
+use skia_safe::{gpu, surfaces, Color, EncodedImageFormat, Image, ImageInfo};
 
 /// Renders everything visible inside `region` (document coords) at `scale`.
 pub fn render_region(r: &mut Renderer, scenes: &[&RootScene], region: Rect, scale: f32, background: Option<Color>) -> Option<Image> {
@@ -11,14 +12,25 @@ pub fn render_region(r: &mut Renderer, scenes: &[&RootScene], region: Rect, scal
     if w as i64 * h as i64 > 16384 * 16384 {
         return None;
     }
-    let mut surface = surfaces::raster_n32_premul((w, h))?;
+    // On the GPU when there is one (falling back for sizes it can't hold), else on the CPU.
+    let info = ImageInfo::new_n32_premul((w, h), None);
+    let mut gpu = r.gpu.clone();
+    let mut surface = gpu
+        .as_mut()
+        .and_then(|ctx| gpu::surfaces::render_target(ctx, gpu::Budgeted::No, &info, None, gpu::SurfaceOrigin::TopLeft, None, false, None))
+        .or_else(|| surfaces::raster(&info, None, None))?;
     let canvas = surface.canvas();
     canvas.clear(background.unwrap_or(Color::TRANSPARENT));
     canvas.scale((scale, scale));
     canvas.translate((-region.x, -region.y));
     let view = View { scale, viewport: region, lod: false };
     r.draw_still(canvas, scenes, &view);
-    Some(surface.image_snapshot())
+    let image = surface.image_snapshot();
+    match gpu {
+        // Read back into memory, so the image can be encoded and outlives the texture.
+        Some(mut ctx) if image.is_texture_backed() => image.make_raster_image(&mut ctx, CachingHint::Disallow),
+        _ => Some(image),
+    }
 }
 
 pub fn encode(img: &Image, format: &str, quality: Option<u32>) -> Option<Vec<u8>> {

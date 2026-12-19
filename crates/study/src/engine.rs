@@ -272,8 +272,14 @@ impl Engine {
     }
 
     /// Re-reads the file if it changed on disk behind our back, or just its imports if only they
-    /// changed (keeping the undo history). Returns true if anything was reloaded.
+    /// changed (keeping the undo history). Shader files that changed are read again too. Returns
+    /// true if anything was reloaded.
     pub fn reload_if_changed(&mut self) -> bool {
+        let shaders = self.renderer.reload_changed_shaders();
+        self.reload_doc_if_changed() || shaders
+    }
+
+    fn reload_doc_if_changed(&mut self) -> bool {
         let Some(path) = self.path().map(Path::to_path_buf) else { return false };
         let now = mtime(&path);
         if now.is_none() || now == self.disk_mtime {

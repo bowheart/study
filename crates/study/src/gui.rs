@@ -271,7 +271,10 @@ impl App {
     fn open(&mut self, path: &Path) {
         self.save_camera();
         match Engine::open(path) {
-            Ok(e) => {
+            Ok(mut e) => {
+                // Screenshots and exports render on the window's GPU. The engine is dropped
+                // before `gl` (field order), so the context outlives the renderer's handle.
+                e.renderer.gpu = self.gl.as_ref().map(|g| g.gr.clone());
                 let key = ipc::norm(e.path().unwrap_or(path));
                 let saved = load_state().get("cameras").and_then(|c| c.get(&key)).and_then(Value::as_array).cloned();
                 self.engine = Some(e);

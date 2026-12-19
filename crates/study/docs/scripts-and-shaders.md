@@ -42,6 +42,11 @@ node. Annotate uniforms in a doc comment above them:
   `@backdrop` binds what is drawn behind the node (for glass and refraction effects).
 - `texture2D(tex, uv)` samples with `uv` in 0..1, y up; `textureSize(tex, 0)` gives the texture size.
 
+Edit a shader file in place: an open canvas reads it again within a second of the change, and
+`execute` and screenshots read it again before they run. No need to rename it to bust a cache.
+Shaders cost per pixel, so a heavy one on thousands of nodes slows the canvas when zoomed out;
+prefer plain fills on small elements where the texture isn't visible.
+
 ## Imports
 
 A document's top-level `imports` maps aliases to other .pen files (`{"ui": "kit.lib.pen"}`).

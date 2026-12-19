@@ -10,7 +10,8 @@ use pen::style::{Rgba, Uniform};
 use skia_safe::runtime_effect::{ChildPtr, RuntimeShaderBuilder};
 use skia_safe::{Color, Data, Image, Matrix, RuntimeEffect, SamplingOptions, Shader, TileMode};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 #[derive(Clone, Debug)]
 struct UniformInfo {
@@ -58,7 +59,8 @@ pub enum Built {
 
 #[derive(Default)]
 pub struct Shaders {
-    cache: HashMap<PathBuf, Option<Compiled>>,
+    /// By file, with its modified time when it was read, so edits on disk are picked up.
+    cache: HashMap<PathBuf, (Option<SystemTime>, Option<Compiled>)>,
     pub errors: HashMap<PathBuf, String>,
     /// Seconds, fed to `@time` uniforms.
     pub time: f32,
@@ -68,8 +70,21 @@ pub struct Shaders {
 }
 
 impl Shaders {
+    /// Forgets shaders whose files were modified, created or deleted since they were read, so
+    /// they're read and compiled again when next drawn. True if any were.
+    pub fn reload_changed(&mut self) -> bool {
+        let changed: Vec<PathBuf> = self.cache.iter().filter(|(p, (at, _))| mtime(p) != *at).map(|(p, _)| p.clone()).collect();
+        for p in &changed {
+            self.cache.remove(p);
+            self.errors.remove(p);
+        }
+        !changed.is_empty()
+    }
+
     pub fn shader(&mut self, path: PathBuf, user: &[(String, Uniform)], ctx: Ctx) -> Option<Built> {
         if !self.cache.contains_key(&path) {
+            // Taken before reading, so a write that races the read shows up as a change next time.
+            let at = mtime(&path);
             let read = pen::access::check_read(&path).and_then(|_| std::fs::read_to_string(&path).map_err(|e| e.to_string()));
             let compiled = match read {
                 Ok(src) => match compile(&src) {
@@ -84,9 +99,9 @@ impl Shaders {
                     None
                 }
             };
-            self.cache.insert(path.clone(), compiled);
+            self.cache.insert(path.clone(), (at, compiled));
         }
-        let c = self.cache.get(&path)?.as_ref()?;
+        let c = self.cache.get(&path)?.1.as_ref()?;
         let (w, h) = (ctx.w, ctx.h);
 
         // Children (sampler2D) in declaration order, with their texel sizes.
@@ -537,4 +552,51 @@ fn f16_bits(v: f32) -> u16 {
     let h = ((exp as u32) << 10) | (man >> 13);
     let round = (man >> 12) & 1;
     sign | (h + round).min(0x7bff) as u16
+}
+
+fn mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, SystemTime};
+
+    fn write(path: &Path, src: &str, at: SystemTime) {
+        std::fs::write(path, src).unwrap();
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(at).unwrap();
+    }
+
+    fn build(s: &mut Shaders, path: &Path) -> bool {
+        let ctx = Ctx { w: 4.0, h: 4.0, mouse: None, image: &mut |_| None, sdf: &mut || None };
+        s.shader(path.to_path_buf(), &[], ctx).is_some()
+    }
+
+    #[test]
+    fn a_shader_edited_on_disk_is_read_again() {
+        let dir = std::env::temp_dir().join(format!("render-shader-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("fill.frag");
+        let t0 = SystemTime::now() - Duration::from_secs(60);
+        write(&path, "void main() { gl_FragColor = vec4(1.0, 0.0, 0.0, 1.0); }", t0);
+
+        let mut s = Shaders::default();
+        assert!(build(&mut s, &path));
+        assert!(!s.reload_changed(), "nothing changed yet");
+
+        // Broken now: the edit is picked up, and so is its error.
+        write(&path, "void main() { gl_FragColor = nope; }", t0 + Duration::from_secs(5));
+        assert!(s.reload_changed());
+        assert!(!build(&mut s, &path));
+        assert!(s.errors.contains_key(&path));
+        assert!(!s.reload_changed(), "the new time is recorded");
+
+        // Fixed again: the error goes with the old version.
+        write(&path, "void main() { gl_FragColor = vec4(0.0, 1.0, 0.0, 1.0); }", t0 + Duration::from_secs(10));
+        assert!(s.reload_changed());
+        assert!(s.errors.is_empty());
+        assert!(build(&mut s, &path));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

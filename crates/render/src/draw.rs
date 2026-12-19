@@ -70,6 +70,10 @@ pub struct Renderer {
     /// Roots with time- or pointer-driven shaders: never drawn from cached thumbnails.
     animated: HashSet<u32>,
     current_root: Option<u32>,
+    /// The window's GPU context, when there is one: offscreen renders (screenshots, exports) use
+    /// it, since shaders are far slower on the CPU. Set it only on the thread whose GL context is
+    /// current, and drop the renderer before that context.
+    pub gpu: Option<skia_safe::gpu::DirectContext>,
 }
 
 /// A cached raster of a whole top-level frame, used when it is small on screen.
@@ -145,7 +149,18 @@ impl Renderer {
             sdfs: HashMap::new(),
             animated: HashSet::new(),
             current_root: None,
+            gpu: None,
         }
+    }
+
+    /// Re-reads shader files that changed on disk. True if any did (redraw).
+    pub fn reload_changed_shaders(&mut self) -> bool {
+        let changed = self.shaders.reload_changed();
+        if changed {
+            self.thumbs.clear();
+            self.thumb_bytes = 0;
+        }
+        changed
     }
 
     /// Collects finished background loads. Returns (fonts changed → relayout, anything changed → redraw).

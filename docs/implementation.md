@@ -91,6 +91,14 @@ style (variables and themes applied, instances expanded) plus computed rects and
   `@sdf` is a half-float RGBA image from an exact distance transform of the shape (32-bit float
   textures don't work on the GPU backend). `@backdrop` shaders run as a backdrop image filter in
   device space; `study_to_local`/`study_from_local` matrices map between device and node space.
+  Compiled shaders are cached by path with the file's mtime; `Engine::reload_if_changed` (the
+  window's 900 ms disk poll, and before every `execute`) calls `Renderer::reload_changed_shaders`,
+  which drops changed entries and the thumbnails.
+- Offscreen renders (`render::offscreen::render_region`: screenshots, exports) draw on
+  `Renderer::gpu`, the window's `DirectContext` (set in `gui.rs` `open`), and read back with
+  `make_raster_image`; headless `study mcp` and regions the GPU can't hold use a CPU raster.
+  Shader-heavy files are ~20× slower on the CPU (a 2832×3102 export of a frame with ~2,000
+  noise-shader fills: 20 s on the CPU, 1 s on the GPU), and exports run on the window's main thread.
 - Mesh gradients: Coons patches per grid cell (`draw_patch`), explicit handles or Catmull-Rom ones.
 - WebP: the prebuilt Skia has no WebP codec; `images::decode` and `offscreen::encode` use image-webp
   (lossless encode).
